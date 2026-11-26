@@ -5,7 +5,7 @@ DeepSeek Harness（DSH）阶段一插件：在 Windows 上复用本机已安装�
 ## 架构特点
 
 - **不依赖 CDP，也不将 `node_repl.exe` 作为 MCP 服务接入**：直接以独立 per-session Node Worker 嵌入本机 `@oai/browser-desktop` 的 `browser-client.mjs` 与 `browser-service.mjs`。
-- **DSH 原生授权宿主**：由受信任的 DSH Host 进程持有临时 Ed25519 密钥对与 Browser Access 命名管道（`BrowserAccessBroker`），默认拒绝；在普通策略下经 DSH 人工审批后签发当前会话/轮次的临时访问令牌，在 `danger-full-access` 且 `approval=never` 时与 `dsh-codex-computer-use` 对齐，自动放行浏览器连接与 `access_browser_origin` 站点访问（仍保留 `confirm: true` 敏感操作确认与 `browser_auth`/OTP fail-closed），并在 `turn/end`、取消或停用插件时立即撤销并关闭管道与工作进程。
+- **DSH 原生授权宿主**：由受信任的 DSH Host 进程持有临时 Ed25519 密钥对与 Browser Access 命名管道（`BrowserAccessBroker`），默认拒绝；在普通策略下经 DSH 人工审批后签发当前会话/轮次的临时访问令牌，在 `danger-full-access` 且 `approval=never` 时与 `dsh-codex-computer-use` 对齐，自动放行浏览器连接与 `access_browser_origin` 站点访问（仍保留 `confirm: true` 敏感操作确认与 `browser_auth`/OTP fail-closed）；`turn/end` 时立即执行清理钩子并撤销本轮令牌，在 `codex_browser_stop`、取消/超时、会话释放或停用插件时关闭命名管道与工作进程。
 - **按 DSH 会话隔离**：每个 DSH 会话独占一个隔离的 worker、独立的 Browser Access broker、独立的受限 JS REPL 上下文及 DSH 自有配置存储，绝不读写 `~/.codex` 配置。
 - **不打包 OpenAI 专有文件**：运行时动态发现本机 Codex Desktop 安装包或 `%LOCALAPPDATA%\OpenAI\Codex\runtimes\cua_node` 下的 `@oai/browser-desktop`；阶段一不包含 Codex IAB。
 

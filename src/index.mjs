@@ -20,8 +20,8 @@ function createSteerUserMessage({ content, source }) {
   });
 }
 
-function validateArgs(toolName, schema, args) {
-  if (args === undefined || args === null) return {};
+function validateArgs(toolName, schema, rawArgs) {
+  const args = rawArgs === undefined || rawArgs === null ? {} : rawArgs;
   if (typeof args !== 'object' || Array.isArray(args)) {
     throw new TypeError(`${toolName}: arguments must be a JSON object`);
   }
@@ -129,12 +129,11 @@ export function apply(ctx, config = {}) {
       activeTurns.set(session.id, `turn-${event.data.turn}`);
     }
     if (event.type === 'turn/end') {
-      const turnId = `turn-${event.data.turn}`;
-      approveBrowserAccess.clearTurn(session.id, turnId);
+      const eventTurnId = `turn-${event.data.turn}`;
+      const turnId = activeTurns.get(session.id) || eventTurnId;
+      activeTurns.delete(session.id);
+      approveBrowserAccess.clearTurn(session.id);
       void manager.endTurn(session.id, turnId).catch(() => {});
-      if (activeTurns.get(session.id) === turnId) {
-        activeTurns.delete(session.id);
-      }
     }
   });
 

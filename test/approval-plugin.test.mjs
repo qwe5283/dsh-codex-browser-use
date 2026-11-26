@@ -316,8 +316,35 @@ test('plugin entry registers tools, validates args, enforces denial before worke
   ]);
   assert.ok(commands.has('codex-browser-use'));
 
-  // Missing required `code` fails argument validation.
+  // Missing required `code` fails argument validation (including null/undefined).
   await assert.rejects(() => tools.get('codex_browser_js').execute({}, makeExec('sess-ui')), /missing required parameter "code"/);
+  await assert.rejects(() => tools.get('codex_browser_js').execute(null, makeExec('sess-ui')), /missing required parameter "code"/);
+  await assert.rejects(() => tools.get('codex_browser_js').execute(undefined, makeExec('sess-ui')), /missing required parameter "code"/);
+
+  // Turn-only approval without prior turn/start (fallback turn-0) still clears on turn/end with any turn number.
+  let askCount = 0;
+  const origAsk = ctx.get('userQuestions').ask;
+  ctx.get = key => key === 'userQuestions'
+    ? {
+        ask: async req => {
+          askCount += 1;
+          return origAsk(req);
+        },
+      }
+    : undefined;
+  userDecision = '仅允许本轮';
+  await tools.get('codex_browser_setup').execute({}, makeExec('sess-fallback', { agent: { session: { id: 'sess-fallback' } } }));
+  assert.equal(askCount, 1);
+  events.get('session/event')({ id: 'sess-fallback' }, { type: 'turn/end', data: { turn: 7 } });
+  assert.deepEqual(endedTurns.at(-1), ['sess-fallback', 'turn-0']);
+  userDecision = '拒绝';
+  await assert.rejects(
+    () => tools.get('codex_browser_setup').execute({}, makeExec('sess-fallback', { agent: { session: { id: 'sess-fallback' } } })),
+    /用户拒绝/,
+  );
+  assert.equal(askCount, 2);
+  workerCalls = 0;
+  endedTurns.length = 0;
 
   // Denied user consent must NOT spawn worker.
   await assert.rejects(

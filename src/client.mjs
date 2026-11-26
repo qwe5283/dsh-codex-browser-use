@@ -240,47 +240,52 @@ class SessionWorker {
     return result;
   }
 
-  async endTurn(turnId) {
-    const safeTurnId = turnId ? sanitizeCodexId(turnId, 'dsht') : null;
-    const child = this.child;
-    let hookResult = { ran: 0, errors: [] };
+  endTurn(turnId) {
+    const run = async () => {
+      await this.stopping;
+      const safeTurnId = turnId ? sanitizeCodexId(turnId, 'dsht') : null;
+      const child = this.child;
+      let hookResult = { ran: 0, errors: [] };
 
-    if (child && child.connected && safeTurnId) {
-      const id = randomUUID();
-      hookResult = await new Promise(resolve => {
-        const timer = setTimeout(() => {
-          this.turnEndedPending.delete(id);
-          resolve({ ran: 0, errors: ['turn-ended timed out'] });
-        }, 5000);
-        this.turnEndedPending.set(id, result => {
-          clearTimeout(timer);
-          resolve(result);
-        });
-        try {
-          child.send({
-            type: 'turn-ended',
-            id,
-            sessionId: this.safeSessionId,
-            turnId: safeTurnId,
-          }, err => {
-            if (err) {
-              clearTimeout(timer);
-              this.turnEndedPending.delete(id);
-              resolve({ ran: 0, errors: [err.message] });
-            }
+      if (child && child.connected && safeTurnId) {
+        const id = randomUUID();
+        hookResult = await new Promise(resolve => {
+          const timer = setTimeout(() => {
+            this.turnEndedPending.delete(id);
+            resolve({ ran: 0, errors: ['turn-ended timed out'] });
+          }, 5000);
+          this.turnEndedPending.set(id, result => {
+            clearTimeout(timer);
+            resolve(result);
           });
-        } catch (error) {
-          clearTimeout(timer);
-          this.turnEndedPending.delete(id);
-          resolve({ ran: 0, errors: [error.message] });
-        }
-      });
-    }
+          try {
+            child.send({
+              type: 'turn-ended',
+              id,
+              sessionId: this.safeSessionId,
+              turnId: safeTurnId,
+            }, err => {
+              if (err) {
+                clearTimeout(timer);
+                this.turnEndedPending.delete(id);
+                resolve({ ran: 0, errors: [err.message] });
+              }
+            });
+          } catch (error) {
+            clearTimeout(timer);
+            this.turnEndedPending.delete(id);
+            resolve({ ran: 0, errors: [error.message] });
+          }
+        });
+      }
 
-    if (this.broker && safeTurnId) {
-      this.broker.revokeTurn(this.safeSessionId, safeTurnId);
-    }
-    return hookResult;
+      this.broker?.revokeAll();
+      return hookResult;
+    };
+
+    const result = this.queue.then(run);
+    this.queue = result.catch(() => {});
+    return result;
   }
 
   stop(error = new BrowserUseError('本会话的 Browser Use 已停止。', { stage: FAILURE_STAGES.ABORTED_OR_TIMEOUT })) {

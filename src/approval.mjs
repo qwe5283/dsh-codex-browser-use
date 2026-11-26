@@ -272,7 +272,7 @@ export function createBrowserAccessApprover(ctx, config = {}) {
   };
 
   approve.clearTurn = (sessionId, turnId) => {
-    if (turnApproved.get(sessionId) === turnId) {
+    if (turnId === undefined || turnApproved.get(sessionId) === turnId) {
       turnApproved.delete(sessionId);
     }
   };

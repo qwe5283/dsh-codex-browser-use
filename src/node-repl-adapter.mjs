@@ -428,9 +428,9 @@ export class NodeReplAdapter {
   }
 
   /**
-   * Frozen restricted facade exposed to user JS running in `codex_browser_js`.
-   * Prevents user scripts from tampering with `env`, `config`, `rpc`, `nativePipe`,
-   * or `createElicitation`.
+   * Frozen convenience facade exposed to user JS running in `codex_browser_js`.
+   * Guards against accidental access to privileged host fields (not a V8 security
+   * boundary, since injected host objects share prototype chains with the host realm).
    */
   createSandboxNodeRepl() {
     return Object.freeze({
