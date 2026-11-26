@@ -184,56 +184,75 @@ export function apply(ctx, config = {}) {
     },
   }));
 
+  const stopSession = async (sessionId, reason) => {
+    const turnId = activeTurns.get(sessionId);
+    if (turnId) {
+      await manager.endTurn(sessionId, turnId).catch(() => {});
+    }
+    const hadWorker = await manager.stopSession(sessionId, reason);
+    activeTurns.delete(sessionId);
+    approveBrowserAccess.clearSession(sessionId);
+    return hadWorker;
+  };
+
+  const runSessionCall = async (exec, { toolName, action, args, defaultReason, confirm = false }) => {
+    const signal = AbortSignal.any([exec.signal, disposal.signal]);
+    signal.throwIfAborted();
+    const sessionId = exec.agent?.session?.id;
+    if (!sessionId) {
+      throw new BrowserUseError(`${toolName} 必须在 DSH 会话中调用。`, {
+        stage: FAILURE_STAGES.NODE_REPL_ADAPTER,
+      });
+    }
+    const turnId = resolveTurnId(sessionId, exec.agent.session);
+    const runExec = { ...exec, signal };
+
+    await authorizeToolCall(ctx, runExec, {
+      action,
+      reason: args.reason || defaultReason,
+      confirm,
+    }, config);
+
+    await approveBrowserAccess(runExec, {
+      sessionId,
+      turnId,
+      reason: args.reason,
+      backends: config.availableBackends ?? 'chrome',
+    });
+
+    const result = await manager.call(sessionId, action, args, {
+      turnId,
+      callId: exec.callId,
+      signal,
+      grantAccess: true,
+      onElicitation: (request, elicitationSignal) =>
+        handleElicitation({ ...exec, signal: elicitationSignal }, request),
+    });
+    signal.throwIfAborted();
+    return result;
+  };
+
   ctx.tools.register(buildTool({
     name: 'codex_browser_setup',
-    description: '初始化当前 DSH 会话隔离的 Codex Browser Runtime，向 DSH 申请浏览器访问授权，并返回当前可用的外部浏览器 backend 列表（agent.browsers.list()）与官方 Browser Use 文档。未发现可用浏览器时请先调用 codex_browser_status 排查；不要静默切换未安装扩展的浏览器。',
+    description: '初始化当前 DSH 会话隔离的 Codex Browser Runtime，向 DSH 申请浏览器访问授权，并返回当前可用的外部浏览器 backend 列表（agent.browsers.list()）与快速上手示例。未发现可用浏览器时请先调用 codex_browser_status 排查；不要静默切换未安装扩展的浏览器。',
     parameters: {
       type: 'object',
       properties: {
         browser_id: { type: 'string', description: '可选：指定要读取官方文档的 browser id（来自上次列出的 backend）。' },
         doc_name: { type: 'string', description: '可选：通过 agent.documentation.get(name) 读取指定文档，如 api-use-behavior、screenshots、confirmations。' },
-        include_docs: { type: 'boolean', description: '默认 true；是否一并返回核心官方文档。' },
+        include_docs: { type: 'boolean', description: '默认 false；设为 true 时一并返回完整官方文档（体积较大，按需开启）。' },
         reason: { type: 'string', description: '向用户说明本次连接外部浏览器的目的。' },
       },
       additionalProperties: false,
     },
     output,
     isConcurrencySafe: () => false,
-    async execute(args, exec) {
-      const signal = AbortSignal.any([exec.signal, disposal.signal]);
-      signal.throwIfAborted();
-      const sessionId = exec.agent?.session?.id;
-      if (!sessionId) {
-        throw new BrowserUseError('codex_browser_setup 必须在 DSH 会话中调用。', {
-          stage: FAILURE_STAGES.NODE_REPL_ADAPTER,
-        });
-      }
-      const turnId = resolveTurnId(sessionId, exec.agent.session);
-      const runExec = { ...exec, signal };
-
-      await authorizeToolCall(ctx, runExec, {
-        action: 'setup',
-        reason: args.reason || '初始化本机 Codex Browser Runtime 并发现外部浏览器扩展 backend。',
-      }, config);
-
-      await approveBrowserAccess(runExec, {
-        sessionId,
-        turnId,
-        reason: args.reason,
-        backends: config.availableBackends ?? 'chrome',
-      });
-
-      const result = await manager.call(sessionId, 'setup', args, {
-        turnId,
-        callId: exec.callId,
-        signal,
-        grantAccess: true,
-        onElicitation: (request, elicitationSignal) =>
-          handleElicitation({ ...exec, signal: elicitationSignal }, request),
-      });
-      signal.throwIfAborted();
-      return result;
-    },
+    execute: (args, exec) => runSessionCall(exec, {
+      toolName: 'codex_browser_setup',
+      action: 'setup',
+      args,
+      defaultReason: '初始化本机 Codex Browser Runtime 并发现外部浏览器扩展 backend。',
+    }),
   }));
 
   ctx.tools.register(buildTool({
@@ -253,39 +272,13 @@ export function apply(ctx, config = {}) {
     output,
     isConcurrencySafe: () => false,
     async execute(args, exec) {
-      const signal = AbortSignal.any([exec.signal, disposal.signal]);
-      signal.throwIfAborted();
-      const sessionId = exec.agent?.session?.id;
-      if (!sessionId) {
-        throw new BrowserUseError('codex_browser_js 必须在 DSH 会话中调用。', {
-          stage: FAILURE_STAGES.NODE_REPL_ADAPTER,
-        });
-      }
-      const turnId = resolveTurnId(sessionId, exec.agent.session);
-      const runExec = { ...exec, signal };
-
-      await authorizeToolCall(ctx, runExec, {
+      const raw = await runSessionCall(exec, {
+        toolName: 'codex_browser_js',
         action: 'js',
-        reason: args.reason || '在外部浏览器中执行 Codex Browser Use JavaScript 操作。',
+        args,
+        defaultReason: '在外部浏览器中执行 Codex Browser Use JavaScript 操作。',
         confirm: args.confirm === true,
-      }, config);
-
-      await approveBrowserAccess(runExec, {
-        sessionId,
-        turnId,
-        reason: args.reason,
-        backends: config.availableBackends ?? 'chrome',
       });
-
-      const raw = await manager.call(sessionId, 'js', args, {
-        turnId,
-        callId: exec.callId,
-        signal,
-        grantAccess: true,
-        onElicitation: (request, elicitationSignal) =>
-          handleElicitation({ ...exec, signal: elicitationSignal }, request),
-      });
-      signal.throwIfAborted();
 
       try {
         return await storeScreenshots(raw, ctx.attachments);
@@ -315,13 +308,7 @@ export function apply(ctx, config = {}) {
           stage: FAILURE_STAGES.NODE_REPL_ADAPTER,
         });
       }
-      const turnId = activeTurns.get(sessionId);
-      if (turnId) {
-        await manager.endTurn(sessionId, turnId).catch(() => {});
-      }
-      const hadWorker = await manager.stopSession(sessionId, '用户已调用 codex_browser_stop 停止本会话的 Browser Use。');
-      activeTurns.delete(sessionId);
-      approveBrowserAccess.clearSession(sessionId);
+      const hadWorker = await stopSession(sessionId, '用户已调用 codex_browser_stop 停止本会话的 Browser Use。');
       return {
         stopped: true,
         had_active_worker: hadWorker,
@@ -342,12 +329,7 @@ export function apply(ctx, config = {}) {
           return { kind: 'error', text: `/codex-browser-use ${task} 不支持附带附件。` };
         }
         if (task === 'stop') {
-          const sid = agent.session.id;
-          const turnId = activeTurns.get(sid);
-          if (turnId) await manager.endTurn(sid, turnId).catch(() => {});
-          await manager.stopSession(sid, '用户通过 /codex-browser-use stop 停止了本会话的 Browser Use。');
-          activeTurns.delete(sid);
-          approveBrowserAccess.clearSession(sid);
+          await stopSession(agent.session.id, '用户通过 /codex-browser-use stop 停止了本会话的 Browser Use。');
           return { kind: 'success', text: '本会话的 Codex Browser Use 已停止，授权管道与工作进程已关闭。' };
         }
         if (task === 'status') {

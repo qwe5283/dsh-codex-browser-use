@@ -6,7 +6,7 @@ import { sanitizeCodexId } from './config-store.mjs';
 import { BrowserUseError, FAILURE_STAGES } from './errors.mjs';
 
 const DEFAULT_TIMEOUT_MS = 60_000;
-const DEFAULT_MAX_SESSIONS = 8;
+const MAX_SESSIONS = 8;
 
 /**
  * Owns one isolated worker child process + one Host-side BrowserAccessBroker
@@ -36,11 +36,7 @@ class SessionWorker {
 
   async #ensureBroker() {
     if (this.broker && !this.broker.closed) return this.broker;
-    const broker = new BrowserAccessBroker({
-      requireGrant: true,
-      allowIab: false,
-      requestTimeoutMs: this.config.accessTimeoutMs ?? 5000,
-    });
+    const broker = new BrowserAccessBroker({ allowIab: false });
     await broker.start();
     this.broker = broker;
     return broker;
@@ -364,7 +360,6 @@ export class BrowserSessionManager {
   constructor(config = {}, { workerUrl = new URL('./worker.mjs', import.meta.url) } = {}) {
     this.config = config;
     this.workerUrl = workerUrl;
-    this.maxSessions = config.maxSessions ?? DEFAULT_MAX_SESSIONS;
     this.sessions = new Map();
     this.closed = false;
   }
@@ -382,9 +377,9 @@ export class BrowserSessionManager {
     }
     let worker = this.sessions.get(sessionId);
     if (!worker) {
-      if (this.sessions.size >= this.maxSessions) {
+      if (this.sessions.size >= MAX_SESSIONS) {
         throw new BrowserUseError(
-          `并发 Browser Use 会话数已达上限（${this.maxSessions}）。请先在其他会话调用 codex_browser_stop 释放工作进程。`,
+          `并发 Browser Use 会话数已达上限（${MAX_SESSIONS}）。请先在其他会话调用 codex_browser_stop 释放工作进程。`,
           { stage: FAILURE_STAGES.NODE_REPL_ADAPTER },
         );
       }

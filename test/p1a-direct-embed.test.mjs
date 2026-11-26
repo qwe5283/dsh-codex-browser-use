@@ -22,8 +22,8 @@ test('P1A: inspectEnvironment reads runtime and Edge/Chrome prerequisites withou
   assert.equal(typeof report.browsers.chrome.diagnostic, 'string');
   if (hasLocalRuntime) {
     assert.equal(report.runtimeFound, true);
-    assert.ok(report.runtime.hashes.browserClientSha256);
-    assert.ok(report.runtime.hashes.browserServiceCoreSha256);
+    assert.ok(report.runtime.clientEntry);
+    assert.ok(report.runtime.serviceEntry);
   }
 });
 
@@ -33,12 +33,19 @@ test(
   async t => {
     const manager = new BrowserSessionManager({
       availableBackends: '',
-      persistState: false,
       timeoutMs: 30_000,
     });
     t.after(() => manager.dispose());
 
     // 1. Setup with authorized turn grant succeeds with empty backends (zero live browser access).
+    // Default setup omits bulky docs; passing include_docs: true fetches them on demand.
+    const setupDefault = await manager.call('p1a-sess-a', 'setup', {}, {
+      turnId: 'turn-1',
+      grantAccess: true,
+    });
+    assert.equal(setupDefault.initialized, true);
+    assert.equal(setupDefault.documentation, null);
+
     const setupA = await manager.call('p1a-sess-a', 'setup', { include_docs: true }, {
       turnId: 'turn-1',
       grantAccess: true,
@@ -101,7 +108,6 @@ test(
     // 6. Unauthorized turn without grantAccess fails at browser_access_auth stage!
     const deniedManager = new BrowserSessionManager({
       availableBackends: '',
-      persistState: false,
       timeoutMs: 20_000,
     });
     t.after(() => deniedManager.dispose());

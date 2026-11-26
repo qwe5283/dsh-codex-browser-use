@@ -1,9 +1,7 @@
 export const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const HEADER_BYTES = 4;
 
-/**
- * Encode a JSON-RPC message into a UInt32LE length-prefixed UTF-8 frame.
- */
+/** Encode a JSON-RPC message into a UInt32LE length-prefixed UTF-8 frame. */
 export function encodeFrame(message, maxFrameBytes = DEFAULT_MAX_FRAME_BYTES) {
   if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes <= 0) {
     throw new RangeError(`Invalid maxFrameBytes: ${maxFrameBytes}`);
@@ -18,10 +16,7 @@ export function encodeFrame(message, maxFrameBytes = DEFAULT_MAX_FRAME_BYTES) {
   return frame;
 }
 
-/**
- * Streaming decoder for UInt32LE length-prefixed JSON frames.
- * Handles arbitrary chunk splits and multiple coalesced frames in a single chunk.
- */
+/** Streaming decoder for UInt32LE length-prefixed JSON frames. */
 export class FrameDecoder {
   constructor(maxFrameBytes = DEFAULT_MAX_FRAME_BYTES) {
     if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes <= 0) {
@@ -62,13 +57,5 @@ export class FrameDecoder {
     }
 
     return messages;
-  }
-
-  get bufferedBytes() {
-    return this.buffer.length;
-  }
-
-  reset() {
-    this.buffer = Buffer.alloc(0);
   }
 }

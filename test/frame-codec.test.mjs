@@ -9,7 +9,7 @@ test('encodeFrame + FrameDecoder roundtrip handles UTF-8 payloads', () => {
   assert.equal(frame.readUInt32LE(0), Buffer.byteLength(JSON.stringify(payload), 'utf8'));
   const decoded = decoder.push(frame);
   assert.deepEqual(decoded, [payload]);
-  assert.equal(decoder.bufferedBytes, 0);
+  assert.equal(decoder.buffer.length, 0);
 });
 
 test('FrameDecoder handles arbitrary byte-by-byte chunk splits (帧拆分)', () => {
@@ -21,7 +21,7 @@ test('FrameDecoder handles arbitrary byte-by-byte chunk splits (帧拆分)', () 
     received.push(...decoder.push(frame.subarray(i, i + 1)));
   }
   assert.deepEqual(received, [message]);
-  assert.equal(decoder.bufferedBytes, 0);
+  assert.equal(decoder.buffer.length, 0);
 });
 
 test('FrameDecoder handles multiple coalesced frames in one chunk (粘包)', () => {
@@ -35,11 +35,11 @@ test('FrameDecoder handles multiple coalesced frames in one chunk (粘包)', () 
   const cut = encodeFrame(m1).length + 7;
   const part1 = decoder.push(combined.subarray(0, cut));
   assert.deepEqual(part1, [m1]);
-  assert.ok(decoder.bufferedBytes > 0);
+  assert.ok(decoder.buffer.length > 0);
 
   const part2 = decoder.push(combined.subarray(cut));
   assert.deepEqual(part2, [m2, m3]);
-  assert.equal(decoder.bufferedBytes, 0);
+  assert.equal(decoder.buffer.length, 0);
 });
 
 test('FrameDecoder rejects zero-length, oversized, malformed JSON, and non-object frames', () => {

@@ -10,6 +10,7 @@ import {
   DEFAULT_MAX_IMAGES_PER_CALL,
   normalizeImageInput,
 } from './images.mjs';
+import { DEFAULT_CODEX_APP_VERSION } from './runtime.mjs';
 
 const MAX_OUTPUT_ITEMS = 200;
 const MAX_NOTIFICATION_ITEMS = 64;
@@ -25,7 +26,7 @@ function formatWriteValue(value) {
   }
 }
 
-function truncateText(text, maxChars = 40_000) {
+export function truncateText(text, maxChars = 40_000) {
   if (text.length <= maxChars) return text;
   return `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`;
 }
@@ -138,17 +139,12 @@ export class NodeReplAdapter {
     browserService,
     accessEnv,
     availableBackends = 'chrome',
-    codexAppVersion = '26.1120.50957',
-    codexAppBuildFlavor = 'prod',
-    disableAmbientNetwork = true,
+    codexAppVersion = DEFAULT_CODEX_APP_VERSION,
     accessibilityWasmPath = null,
-    configStore = new BrowserConfigStore({ persist: false }),
+    configStore = new BrowserConfigStore(),
     cwd = process.cwd(),
     tmpDir = join(tmpdir(), `dsh-browser-use-${process.pid}-${randomBytes(4).toString('hex')}`),
     onElicitation = null,
-    maxImageBytes = DEFAULT_MAX_IMAGE_BYTES,
-    maxImagesPerCall = DEFAULT_MAX_IMAGES_PER_CALL,
-    extraEnv = {},
   } = {}) {
     if (!browserService || typeof browserService.handleRpc !== 'function') {
       throw new BrowserUseError('NodeReplAdapter 需要提供带 handleRpc 的 browserService。', {
@@ -172,21 +168,17 @@ export class NodeReplAdapter {
     this.configStore = configStore;
     this.cwd = cwd;
     this.tmpDir = tmpDir;
-    this.disableAmbientNetwork = Boolean(disableAmbientNetwork);
     this.onElicitation = onElicitation;
-    this.maxImageBytes = maxImageBytes;
-    this.maxImagesPerCall = maxImagesPerCall;
 
     this.env = Object.freeze({
       NODE_REPL_TRUSTED_SERVICES: JSON.stringify({ browser: '@oai/browser-desktop/service' }),
       BROWSER_USE_AVAILABLE_BACKENDS: filteredBackends,
-      ...(this.disableAmbientNetwork ? { BROWSER_USE_DISABLE_AMBIENT_NETWORK: '1' } : {}),
-      BROWSER_USE_CODEX_APP_BUILD_FLAVOR: String(codexAppBuildFlavor),
+      BROWSER_USE_DISABLE_AMBIENT_NETWORK: '1',
+      BROWSER_USE_CODEX_APP_BUILD_FLAVOR: 'prod',
       BROWSER_USE_CODEX_APP_VERSION: String(codexAppVersion),
       CUA_REPL_ENABLED_SURFACES: 'browser',
       ...(accessibilityWasmPath ? { BROWSER_USE_ACCESSIBILITY_CORE_WASM_PATH: accessibilityWasmPath } : {}),
       ...accessEnv,
-      ...extraEnv,
     });
 
     this.currentTurn = {
@@ -292,11 +284,11 @@ export class NodeReplAdapter {
 
   recordImage(input) {
     const collector = this.activeCollector;
-    const normalized = normalizeImageInput(input, { maxImageBytes: this.maxImageBytes });
+    const normalized = normalizeImageInput(input, { maxImageBytes: DEFAULT_MAX_IMAGE_BYTES });
     if (!collector) {
       return { mediaType: normalized.mediaType, bytes: normalized.bytes, recorded: false };
     }
-    if (collector.screenshots.length >= this.maxImagesPerCall) {
+    if (collector.screenshots.length >= DEFAULT_MAX_IMAGES_PER_CALL) {
       collector.screenshotsDropped += 1;
       return { mediaType: normalized.mediaType, bytes: normalized.bytes, recorded: false, dropped: true };
     }
@@ -405,13 +397,10 @@ export class NodeReplAdapter {
       write(value) {
         self.recordOutput(formatWriteValue(value));
       },
-      async fetch(url, init) {
-        if (self.disableAmbientNetwork) {
-          throw new BrowserUseError('已禁用环境隐式网络请求（BROWSER_USE_DISABLE_AMBIENT_NETWORK=1）。', {
-            stage: FAILURE_STAGES.NODE_REPL_ADAPTER,
-          });
-        }
-        return await globalThis.fetch(url, init);
+      async fetch() {
+        throw new BrowserUseError('已禁用环境隐式网络请求（BROWSER_USE_DISABLE_AMBIENT_NETWORK=1）。', {
+          stage: FAILURE_STAGES.NODE_REPL_ADAPTER,
+        });
       },
       telemetry: {
         startSpan() {

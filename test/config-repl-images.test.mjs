@@ -1,8 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { BrowserConfigStore, sanitizeCodexId } from '../src/config-store.mjs';
 import { sanitizeResponseMeta } from '../src/node-repl-adapter.mjs';
 import { ReplEvaluator } from '../src/repl-eval.mjs';
@@ -20,29 +17,24 @@ test('sanitizeCodexId preserves valid IDs and deterministically hashes invalid/l
   assert.match(longId, /^[A-Za-z0-9_-]{1,128}$/);
 });
 
-test('BrowserConfigStore persists per-session state inside DSH stateDir and blocks path traversal', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-cbu-cfg-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+test('BrowserConfigStore isolates per-session state in memory and blocks path traversal', async () => {
+  const store = new BrowserConfigStore();
+  await store.writeToml('browser/sessions/sess-a.toml', { 'https://example.com': 'approve' });
+  await store.writeToml('browser/sessions/sess-b.toml', { 'https://other.test': 'deny' });
 
-  const store1 = new BrowserConfigStore({ stateDir: dir, persist: true });
-  await store1.writeToml('browser/sessions/sess-a.toml', { 'https://example.com': 'approve' });
-  await store1.writeToml('browser/sessions/sess-b.toml', { 'https://other.test': 'deny' });
+  const readA = await store.readToml('browser/sessions/sess-a.toml');
+  assert.deepEqual(readA, { 'https://example.com': 'approve' });
+  readA['https://tampered.test'] = 'approve';
+  assert.deepEqual(await store.readToml('browser/sessions/sess-a.toml'), { 'https://example.com': 'approve' });
+  assert.deepEqual(await store.readToml('browser/sessions/sess-b.toml'), { 'https://other.test': 'deny' });
+  assert.deepEqual(await store.readToml('browser/sessions/missing.toml'), {});
 
-  // Reopen fresh instance from disk to verify persistence and isolation.
-  const store2 = new BrowserConfigStore({ stateDir: dir, persist: true });
-  assert.deepEqual(await store2.readToml('browser/sessions/sess-a.toml'), { 'https://example.com': 'approve' });
-  assert.deepEqual(await store2.readToml('browser/sessions/sess-b.toml'), { 'https://other.test': 'deny' });
-
-  const reqs = await store2.readRequirements();
+  const reqs = await store.readRequirements();
   assert.equal(reqs.requirements.browserUse.disableAutoReview, true);
   assert.equal(reqs.requirements.featureRequirements.browser_use_full_cdp_access, false);
 
-  await assert.rejects(() => store2.readToml('../escape.toml'), /Invalid browser config key/);
-  await assert.rejects(() => store2.writeToml('/etc/passwd', {}), /Invalid browser config key/);
-
-  await store2.clearSession('sess-a');
-  assert.deepEqual(await store2.readToml('browser/sessions/sess-a.toml'), {});
-  assert.deepEqual(await store2.readToml('browser/sessions/sess-b.toml'), { 'https://other.test': 'deny' });
+  await assert.rejects(() => store.readToml('../escape.toml'), /Invalid browser config key/);
+  await assert.rejects(() => store.writeToml('/etc/passwd', {}), /Invalid browser config key/);
 });
 
 test('ReplEvaluator supports persistent bindings, top-level await, trailing comments, errors, and implicit images', async t => {

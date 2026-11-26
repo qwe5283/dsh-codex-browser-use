@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,6 +15,7 @@ const REG_EXE = join(SYSTEM_ROOT, 'System32', 'reg.exe');
 const CODEX_PACKAGE_QUERY =
   "Get-AppxPackage -Name OpenAI.Codex | Where-Object { $_.InstallLocation -and $_.Status -eq 'Ok' } | Sort-Object { [version] $_.Version } -Descending | Select-Object -First 1 | ConvertTo-Json -Compress";
 
+export const DEFAULT_CODEX_APP_VERSION = '26.1120.50957';
 export const NATIVE_HOST_NAME = 'com.openai.codexextension';
 
 export const KNOWN_EXTENSIONS = Object.freeze([
@@ -25,15 +25,6 @@ export const KNOWN_EXTENSIONS = Object.freeze([
 ]);
 
 const KNOWN_EXTENSION_MAP = new Map(KNOWN_EXTENSIONS.map(entry => [entry.id, entry]));
-
-async function sha256File(filePath) {
-  try {
-    const content = await readFile(filePath);
-    return createHash('sha256').update(content).digest('hex').toUpperCase();
-  } catch {
-    return null;
-  }
-}
 
 async function isFile(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
@@ -115,7 +106,6 @@ async function inspectBrowserDesktopPackage(directory, extra = {}) {
 
   const clientEntry = resolve(root, manifest.exports?.['.'] || './scripts/browser-client.mjs');
   const serviceEntry = resolve(root, manifest.exports?.['./service'] || './scripts/browser-service.mjs');
-  const serviceCoreEntry = resolve(root, './scripts/browser-service-core.mjs');
   const wasmPath = resolve(root, './scripts/browser-accessibility.wasm.br');
 
   if (!await isFile(clientEntry) || !await isFile(serviceEntry)) {
@@ -124,25 +114,12 @@ async function inspectBrowserDesktopPackage(directory, extra = {}) {
     });
   }
 
-  const [clientSha256, serviceSha256, coreSha256, hasWasm] = await Promise.all([
-    sha256File(clientEntry),
-    sha256File(serviceEntry),
-    isFile(serviceCoreEntry).then(ok => (ok ? sha256File(serviceCoreEntry) : null)),
-    isFile(wasmPath),
-  ]);
-
   return {
     root,
     version: manifest.version || 'unknown',
     clientEntry,
     serviceEntry,
-    serviceCoreEntry: coreSha256 ? serviceCoreEntry : null,
-    accessibilityWasmPath: hasWasm ? wasmPath : null,
-    hashes: {
-      browserClientSha256: clientSha256,
-      browserServiceSha256: serviceSha256,
-      browserServiceCoreSha256: coreSha256,
-    },
+    accessibilityWasmPath: (await isFile(wasmPath)) ? wasmPath : null,
     ...extra,
   };
 }
@@ -259,39 +236,6 @@ export async function loadBrowserModules(runtime) {
   }
 }
 
-export async function discoverCodexPluginCache({ userProfile = process.env.USERPROFILE || homedir() } = {}) {
-  const bundledRoot = join(userProfile, '.codex', 'plugins', 'cache', 'openai-bundled');
-  const plugins = {};
-  let latestVersion = null;
-
-  for (const pluginName of ['chrome', 'browser', 'unified-computer-use']) {
-    const dir = join(bundledRoot, pluginName);
-    let versions = [];
-    try {
-      const entries = await readdir(dir, { withFileTypes: true });
-      versions = entries.filter(e => e.isDirectory()).map(e => e.name).sort().reverse();
-    } catch {
-      continue;
-    }
-    if (versions.length > 0) {
-      const version = versions[0];
-      if (!latestVersion || version.localeCompare(latestVersion) > 0) {
-        latestVersion = version;
-      }
-      plugins[pluginName] = {
-        version,
-        path: join(dir, version),
-      };
-    }
-  }
-
-  return {
-    root: bundledRoot,
-    latestVersion,
-    plugins,
-  };
-}
-
 async function queryRegistryDefaultValue(regKey) {
   try {
     const { stdout } = await execFileAsync(REG_EXE, ['query', regKey, '/ve'], {
@@ -326,9 +270,6 @@ async function inspectNativeHostForBrowser(browserKey, regSubPaths, queryReg = q
 
       const executablePath = manifest?.path ? resolve(manifestPath, '..', manifest.path) : null;
       const execInfo = await inspectExecutableEntry(executablePath);
-      const executableSha256 = execInfo.exists && !execInfo.isAppExecutionAlias
-        ? await sha256File(executablePath)
-        : null;
       const allowedOrigins = Array.isArray(manifest?.allowed_origins) ? manifest.allowed_origins : [];
       const nameOk = manifest?.name === NATIVE_HOST_NAME;
       const typeOk = manifest?.type === 'stdio';
@@ -344,7 +285,6 @@ async function inspectNativeHostForBrowser(browserKey, regSubPaths, queryReg = q
         executablePath,
         executableExists: execInfo.exists,
         isAppExecutionAlias: execInfo.isAppExecutionAlias,
-        executableSha256,
         allowedOrigins,
         error: parseError || (!valid ? 'Native Messaging Host manifest 不完整或可执行文件不存在。' : null),
       };
@@ -361,7 +301,6 @@ async function inspectNativeHostForBrowser(browserKey, regSubPaths, queryReg = q
     executablePath: null,
     executableExists: false,
     isAppExecutionAlias: false,
-    executableSha256: null,
     allowedOrigins: [],
     error: `未在注册表找到 ${NATIVE_HOST_NAME}（${browserKey}）。`,
   };
@@ -516,7 +455,6 @@ export async function listActiveBrowserPipes({ platform = process.platform } = {
  */
 export async function inspectEnvironment(options = {}) {
   const localAppData = options.localAppData || process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
-  const userProfile = options.userProfile || process.env.USERPROFILE || homedir();
   const queryReg = options.queryReg || queryRegistryDefaultValue;
 
   let runtime = null;
@@ -527,8 +465,7 @@ export async function inspectEnvironment(options = {}) {
     runtimeError = error.message;
   }
 
-  const [pluginCache, edge, chrome, activePipes] = await Promise.all([
-    discoverCodexPluginCache({ userProfile }),
+  const [edge, chrome, activePipes] = await Promise.all([
     inspectBrowserCandidate({
       key: 'edge',
       displayName: 'Microsoft Edge',
@@ -550,7 +487,7 @@ export async function inspectEnvironment(options = {}) {
     listActiveBrowserPipes(options),
   ]);
 
-  const codexAppVersion = pluginCache.latestVersion || runtime?.codexAppVersion || '26.1120.50957';
+  const codexAppVersion = runtime?.codexAppVersion || DEFAULT_CODEX_APP_VERSION;
   const readyBrowsers = [edge, chrome].filter(b => b.ready).map(b => b.key);
 
   return {
@@ -559,7 +496,6 @@ export async function inspectEnvironment(options = {}) {
     runtimeError,
     runtime,
     codexAppVersion,
-    pluginCache,
     browsers: { edge, chrome },
     readyBrowsers,
     activeExtensionPipes: activePipes,

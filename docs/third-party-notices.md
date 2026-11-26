@@ -10,4 +10,4 @@
 
 本插件的 MIT 许可证仅适用于本仓库源码，不适用于上述外部专有组件。本插件不是 OpenAI 或 DeepSeek 的官方插件。
 
-阶段一实现依据本机运行时接口调研（详见 `HANDOFF.md`）与 DeepSeek Harness `0.2.2-rc.5` 的插件、工具、附件和审批接口，不依赖 CDP，也不将 `node_repl.exe` 作为 MCP 服务器接入。
+阶段一实现基于本机运行时接口与 DeepSeek Harness `0.2.2-rc.5` 的插件、工具、附件和审批接口，不依赖 CDP，也不将 `node_repl.exe` 作为 MCP 服务器接入。

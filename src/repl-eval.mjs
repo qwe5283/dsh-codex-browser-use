@@ -5,11 +5,12 @@ import { detectImageMediaType, isBinaryData, toBuffer } from './images.mjs';
 
 const DEFAULT_MAX_RESULT_CHARS = 80_000;
 
-function formatArgs(args) {
-  return args.map(arg => {
-    if (typeof arg === 'string') return arg;
-    return inspect(arg, { depth: 4, maxArrayLength: 50, maxStringLength: 4000, breakLength: 100 });
-  }).join(' ');
+export function formatConsoleArgs(args) {
+  return args.map(arg => (
+    typeof arg === 'string'
+      ? arg
+      : inspect(arg, { depth: 4, maxArrayLength: 50, maxStringLength: 4000, breakLength: 100 })
+  )).join(' ');
 }
 
 export function serializeEvalValue(value, { onImplicitImage, maxChars = DEFAULT_MAX_RESULT_CHARS } = {}) {
@@ -113,7 +114,7 @@ export class ReplEvaluator {
     });
 
     const emitLog = (prefix, args) => {
-      const formatted = formatArgs(args);
+      const formatted = formatConsoleArgs(args);
       this.onLog(prefix ? `${prefix} ${formatted}` : formatted);
     };
 
@@ -146,13 +147,6 @@ export class ReplEvaluator {
     });
 
     this.server = server;
-  }
-
-  setAgent(agent) {
-    this.agent = agent;
-    if (this.server) {
-      this.server.context.agent = agent;
-    }
   }
 
   reset() {

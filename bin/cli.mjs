@@ -22,7 +22,6 @@ if (command !== 'doctor') {
     const manager = new BrowserSessionManager({
       browserDesktopDir,
       availableBackends: '',
-      persistState: false,
       timeoutMs: 25_000,
     });
     try {

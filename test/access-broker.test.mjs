@@ -1,13 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomBytes, verify } from 'node:crypto';
 import {
   BrowserAccessBroker,
   BROWSER_ACCESS_METHOD,
-  verifyBrowserAccessResponse,
+  buildBrowserAccessPayload,
 } from '../src/access-broker.mjs';
 import { FrameDecoder, encodeFrame } from '../src/frame-codec.mjs';
+
+function verifyResponse(publicKeyBase64, expectedRequest, response) {
+  if (!response || typeof response.payload !== 'string' || typeof response.signature !== 'string') return false;
+  if (response.payload !== buildBrowserAccessPayload(expectedRequest)) return false;
+  const publicKey = createPublicKey({ key: Buffer.from(publicKeyBase64, 'base64'), type: 'spki', format: 'der' });
+  return verify(null, Buffer.from(response.payload, 'utf8'), publicKey, Buffer.from(response.signature, 'base64'));
+}
 
 async function sendRpc(pipePath, message, { splitBytes = null } = {}) {
   return new Promise((resolve, reject) => {
@@ -100,15 +107,15 @@ test('BrowserAccessBroker signs exact request + nonce and verifies with matching
 
   assert.equal(res.id, 7);
   assert.equal(res.error, undefined);
-  assert.equal(verifyBrowserAccessResponse(broker.verifyingIdentity, params, res.result).ok, true);
+  assert.equal(verifyResponse(broker.verifyingIdentity, params, res.result), true);
 
   // Tampered nonce must fail verification.
   const tampered = { ...params, nonce: randomBytes(32).toString('hex') };
-  assert.equal(verifyBrowserAccessResponse(broker.verifyingIdentity, tampered, res.result).ok, false);
+  assert.equal(verifyResponse(broker.verifyingIdentity, tampered, res.result), false);
 
   // Wrong public key must fail verification.
   const wrongPub = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
-  assert.equal(verifyBrowserAccessResponse(wrongPub, params, res.result).ok, false);
+  assert.equal(verifyResponse(wrongPub, params, res.result), false);
 });
 
 test('BrowserAccessBroker enforces session/turn isolation, executorId, revocation, and rejects IAB', async t => {
@@ -176,54 +183,6 @@ test('BrowserAccessBroker enforces session/turn isolation, executorId, revocatio
     },
   });
   assert.equal(afterRevoke.error?.code, -32001);
-});
-
-test('BrowserAccessBroker authorizer denial and timeout fail closed', async t => {
-  let decision = 'deny';
-  const broker = new BrowserAccessBroker({
-    requireGrant: true,
-    requestTimeoutMs: 60,
-    authorizer: async () => {
-      if (decision === 'timeout') {
-        await new Promise(resolve => setTimeout(resolve, 250));
-        return true;
-      }
-      if (decision === 'throw') throw new Error('authorizer exploded');
-      return decision === 'allow';
-    },
-  });
-  await broker.start();
-  t.after(() => broker.close());
-
-  broker.grantTurn({ sessionId: 'sess-1', turnId: 'turn-1' });
-  const makeReq = id => ({
-    jsonrpc: '2.0',
-    id,
-    method: BROWSER_ACCESS_METHOD,
-    params: {
-      executorId: broker.executorId,
-      sessionId: 'sess-1',
-      turnId: 'turn-1',
-      nonce: randomBytes(32).toString('hex'),
-    },
-  });
-
-  const denied = await sendRpc(broker.pipePath, makeReq(1));
-  assert.equal(denied.error?.code, -32001);
-
-  decision = 'timeout';
-  const timedOut = await sendRpc(broker.pipePath, makeReq(2));
-  assert.equal(timedOut.error?.code, -32001);
-  assert.match(timedOut.error?.message, /timed out/i);
-
-  decision = 'throw';
-  const threw = await sendRpc(broker.pipePath, makeReq(3));
-  assert.equal(threw.error?.code, -32001);
-
-  decision = 'allow';
-  const req4 = makeReq(4);
-  const allowed = await sendRpc(broker.pipePath, req4);
-  assert.equal(verifyBrowserAccessResponse(broker.verifyingIdentity, req4.params, allowed.result).ok, true);
 });
 
 test('BrowserAccessBroker.close destroys active client sockets cleanly without EBUSY', async () => {

@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { inspect } from 'node:util';
-import { BrowserConfigStore, defaultStateDir } from './config-store.mjs';
+import { BrowserConfigStore } from './config-store.mjs';
 import { BrowserUseError, FAILURE_STAGES, describeBrowserError } from './errors.mjs';
-import { NodeReplAdapter } from './node-repl-adapter.mjs';
-import { ReplEvaluator } from './repl-eval.mjs';
-import { discoverBrowserRuntime, discoverCodexPluginCache, loadBrowserModules } from './runtime.mjs';
+import { NodeReplAdapter, truncateText } from './node-repl-adapter.mjs';
+import { ReplEvaluator, formatConsoleArgs } from './repl-eval.mjs';
+import { DEFAULT_CODEX_APP_VERSION, discoverBrowserRuntime, loadBrowserModules } from './runtime.mjs';
 
 const MAX_DOC_CHARS = 30_000;
 
@@ -22,20 +21,7 @@ const pendingElicitations = new Map();
 
 // Capture main-realm console output produced by browser-client.mjs displayBridge
 // (e.g. `tab.ax.write()` calls `console.log(l)` in the host realm).
-const originalConsole = {
-  log: console.log.bind(console),
-  info: console.info.bind(console),
-  warn: console.warn.bind(console),
-  error: console.error.bind(console),
-};
-
-function formatConsoleArgs(args) {
-  return args.map(arg => (
-    typeof arg === 'string'
-      ? arg
-      : inspect(arg, { depth: 4, maxArrayLength: 50, maxStringLength: 4000, breakLength: 100 })
-  )).join(' ');
-}
+const originalConsoleError = console.error.bind(console);
 
 function forwardMainConsole(prefix, args) {
   if (adapter?.activeCollector) {
@@ -51,7 +37,7 @@ console.error = (...args) => {
   if (adapter?.activeCollector) {
     forwardMainConsole('[error]', args);
   } else {
-    originalConsole.error(...args);
+    originalConsoleError(...args);
   }
 };
 
@@ -95,33 +81,17 @@ async function ensureInitialized({ config = {}, accessEnv, sessionId, turnId, ca
   if (!initializing) {
     initializing = (async () => {
       runtime = await discoverBrowserRuntime(config);
-      const pluginCache = await discoverCodexPluginCache();
-      codexAppVersion = config.codexAppVersion || pluginCache.latestVersion || runtime.codexAppVersion || '26.1120.50957';
+      codexAppVersion = runtime.codexAppVersion || DEFAULT_CODEX_APP_VERSION;
 
       const { browserService, browserClient } = await loadBrowserModules(runtime);
-      const stateDir = config.persistState === false ? null : (config.stateDir || defaultStateDir());
-      const configStore = new BrowserConfigStore({
-        stateDir,
-        persist: Boolean(stateDir) && config.persistState !== false,
-        allowHistoryAccess: config.allowHistoryAccess,
-        allowWebMcp: config.allowWebMcp,
-        disableAutoReview: config.disableAutoReview !== false,
-        fullCdpAccessEnabled: false,
-      });
-
       adapter = new NodeReplAdapter({
         browserService,
         accessEnv,
         availableBackends: config.availableBackends ?? 'chrome',
         codexAppVersion,
-        codexAppBuildFlavor: config.codexAppBuildFlavor || 'prod',
-        disableAmbientNetwork: config.disableAmbientNetwork !== false,
         accessibilityWasmPath: runtime.accessibilityWasmPath,
-        configStore,
-        cwd: config.cwd || process.cwd(),
+        configStore: new BrowserConfigStore(),
         onElicitation: requestHostElicitation,
-        maxImageBytes: config.maxImageBytes,
-        maxImagesPerCall: config.maxImagesPerCall,
       });
 
       await adapter.install();
@@ -154,11 +124,7 @@ async function ensureInitialized({ config = {}, accessEnv, sessionId, turnId, ca
   adapter.setTurnMeta({ sessionId, turnId, callId });
 }
 
-function clipDoc(text) {
-  if (typeof text !== 'string') return null;
-  if (text.length <= MAX_DOC_CHARS) return text;
-  return `${text.slice(0, MAX_DOC_CHARS)}\n... [truncated ${text.length - MAX_DOC_CHARS} chars]`;
-}
+const clipDoc = text => (typeof text === 'string' ? truncateText(text, MAX_DOC_CHARS) : null);
 
 async function handleSetup(request) {
   await ensureInitialized(request);
@@ -176,7 +142,7 @@ async function handleSetup(request) {
     } catch (error) {
       documentationError = error.message;
     }
-  } else if (args.include_docs !== false) {
+  } else if (args.include_docs === true) {
     let targetBrowserId = typeof args.browser_id === 'string' && args.browser_id.trim()
       ? args.browser_id.trim()
       : null;
