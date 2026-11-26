@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-codex-browser-use
+      name: dsh-codex-browser-use
+      config: {}

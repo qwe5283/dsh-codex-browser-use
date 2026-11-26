@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex 浏览器控制",
+    "description": "复用本机已安装的 Codex 浏览器运行时与浏览器中的 ChatGPT 扩展，在 DeepSeek Harness 中控制外部 Chromium 浏览器（如 Microsoft Edge、Google Chrome），无需 CDP 或 MCP。提供 codex_browser_status、codex_browser_setup、codex_browser_js、codex_browser_stop 工具及 /codex-browser-use 命令。需要 Windows、Codex 桌面版、已注册的 com.openai.codexextension 原生消息宿主及已启用的 ChatGPT 浏览器扩展。访问浏览器、站点和敏感操作均受 DSH 授权约束；停用插件后将关闭所有浏览器工作进程并移除工具。"
+  }
+}

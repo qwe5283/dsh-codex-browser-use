@@ -1,0 +1,51 @@
+{
+  "name": "dsh-codex-browser-use",
+  "version": "0.1.0",
+  "description": "Reuse the locally installed Codex browser runtime and ChatGPT browser extension in DeepSeek Harness.",
+  "type": "module",
+  "main": "src/index.mjs",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./src/index.mjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "dsh-codex-browser-use": "bin/cli.mjs"
+  },
+  "files": [
+    "src",
+    "bin",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "docs/third-party-notices.md"
+  ],
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "test": "node --test test/*.test.mjs",
+    "doctor": "node bin/cli.mjs doctor"
+  },
+  "engines": {
+    "node": ">=24.9.0",
+    "dsh": "0.2.2-rc.5"
+  },
+  "os": [
+    "win32"
+  ],
+  "license": "MIT",
+  "keywords": [
+    "dsh-plugin",
+    "codex",
+    "browser-use",
+    "windows"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

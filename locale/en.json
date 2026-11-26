@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Codex browser use",
+    "description": "Control external Chromium browsers (such as Microsoft Edge or Google Chrome) through the locally installed Codex browser runtime and ChatGPT browser extension without CDP or MCP. Use the codex_browser_status, codex_browser_setup, codex_browser_js, and codex_browser_stop tools or the /codex-browser-use command. Requires Windows, Codex Desktop, a registered com.openai.codexextension native host, and an enabled ChatGPT browser extension. Browser access, site origins, and sensitive actions require DSH authorization; disabling the plugin stops all browser workers and removes its tools."
+  }
+}

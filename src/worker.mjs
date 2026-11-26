@@ -1,0 +1,377 @@
+import { randomUUID } from 'node:crypto';
+import { inspect } from 'node:util';
+import { BrowserConfigStore, defaultStateDir } from './config-store.mjs';
+import { BrowserUseError, FAILURE_STAGES, describeBrowserError } from './errors.mjs';
+import { NodeReplAdapter } from './node-repl-adapter.mjs';
+import { ReplEvaluator } from './repl-eval.mjs';
+import { discoverBrowserRuntime, discoverCodexPluginCache, loadBrowserModules } from './runtime.mjs';
+
+const MAX_DOC_CHARS = 30_000;
+
+let runtime = null;
+let codexAppVersion = null;
+let adapter = null;
+let agent = null;
+let evaluator = null;
+let initializing = null;
+let activeRequest = null;
+let closing = false;
+let queue = Promise.resolve();
+
+const pendingElicitations = new Map();
+
+// Capture main-realm console output produced by browser-client.mjs displayBridge
+// (e.g. `tab.ax.write()` calls `console.log(l)` in the host realm).
+const originalConsole = {
+  log: console.log.bind(console),
+  info: console.info.bind(console),
+  warn: console.warn.bind(console),
+  error: console.error.bind(console),
+};
+
+function formatConsoleArgs(args) {
+  return args.map(arg => (
+    typeof arg === 'string'
+      ? arg
+      : inspect(arg, { depth: 4, maxArrayLength: 50, maxStringLength: 4000, breakLength: 100 })
+  )).join(' ');
+}
+
+function forwardMainConsole(prefix, args) {
+  if (adapter?.activeCollector) {
+    const formatted = formatConsoleArgs(args);
+    adapter.recordOutput(prefix ? `${prefix} ${formatted}` : formatted);
+  }
+}
+
+console.log = (...args) => forwardMainConsole('', args);
+console.info = (...args) => forwardMainConsole('', args);
+console.warn = (...args) => forwardMainConsole('[warn]', args);
+console.error = (...args) => {
+  if (adapter?.activeCollector) {
+    forwardMainConsole('[error]', args);
+  } else {
+    originalConsole.error(...args);
+  }
+};
+
+function sendIpc(payload) {
+  if (!process.connected) return;
+  try {
+    process.send(payload);
+  } catch {}
+}
+
+function requestHostElicitation(request) {
+  return new Promise(resolve => {
+    if (closing || !activeRequest || !process.connected) {
+      resolve({ action: 'cancel' });
+      return;
+    }
+    const elicitationId = randomUUID();
+    pendingElicitations.set(elicitationId, resolve);
+    process.send(
+      {
+        type: 'elicitation',
+        id: activeRequest.id,
+        elicitationId,
+        request,
+      },
+      err => {
+        if (err) {
+          pendingElicitations.delete(elicitationId);
+          resolve({ action: 'cancel' });
+        }
+      },
+    );
+  });
+}
+
+async function ensureInitialized({ config = {}, accessEnv, sessionId, turnId, callId }) {
+  if (agent && adapter && evaluator) {
+    adapter.setTurnMeta({ sessionId, turnId, callId });
+    return;
+  }
+  if (!initializing) {
+    initializing = (async () => {
+      runtime = await discoverBrowserRuntime(config);
+      const pluginCache = await discoverCodexPluginCache();
+      codexAppVersion = config.codexAppVersion || pluginCache.latestVersion || runtime.codexAppVersion || '26.1120.50957';
+
+      const { browserService, browserClient } = await loadBrowserModules(runtime);
+      const stateDir = config.persistState === false ? null : (config.stateDir || defaultStateDir());
+      const configStore = new BrowserConfigStore({
+        stateDir,
+        persist: Boolean(stateDir) && config.persistState !== false,
+        allowHistoryAccess: config.allowHistoryAccess,
+        allowWebMcp: config.allowWebMcp,
+        disableAutoReview: config.disableAutoReview !== false,
+        fullCdpAccessEnabled: false,
+      });
+
+      adapter = new NodeReplAdapter({
+        browserService,
+        accessEnv,
+        availableBackends: config.availableBackends ?? 'chrome',
+        codexAppVersion,
+        codexAppBuildFlavor: config.codexAppBuildFlavor || 'prod',
+        disableAmbientNetwork: config.disableAmbientNetwork !== false,
+        accessibilityWasmPath: runtime.accessibilityWasmPath,
+        configStore,
+        cwd: config.cwd || process.cwd(),
+        onElicitation: requestHostElicitation,
+        maxImageBytes: config.maxImageBytes,
+        maxImagesPerCall: config.maxImagesPerCall,
+      });
+
+      await adapter.install();
+      adapter.setTurnMeta({ sessionId, turnId, callId });
+      agent = await browserClient.setupBrowserRuntime({ environment: 'codex-app' });
+      evaluator = new ReplEvaluator({
+        agent,
+        sandboxNodeRepl: adapter.createSandboxNodeRepl(),
+        onLog: text => adapter.recordOutput(text),
+        onImplicitImage: buf => adapter.recordImage(buf),
+      });
+    })().catch(async error => {
+      initializing = null;
+      try {
+        evaluator?.close();
+      } catch {}
+      evaluator = null;
+      agent = null;
+      if (adapter) {
+        try {
+          await adapter.dispose();
+        } catch {}
+        adapter = null;
+      }
+      throw error;
+    });
+  }
+
+  await initializing;
+  adapter.setTurnMeta({ sessionId, turnId, callId });
+}
+
+function clipDoc(text) {
+  if (typeof text !== 'string') return null;
+  if (text.length <= MAX_DOC_CHARS) return text;
+  return `${text.slice(0, MAX_DOC_CHARS)}\n... [truncated ${text.length - MAX_DOC_CHARS} chars]`;
+}
+
+async function handleSetup(request) {
+  await ensureInitialized(request);
+  const args = request.args || {};
+  const browsers = await agent.browsers.list();
+
+  let documentation = null;
+  let documentationSource = null;
+  let documentationError = null;
+
+  if (typeof args.doc_name === 'string' && args.doc_name.trim()) {
+    try {
+      documentation = clipDoc(await agent.documentation.get(args.doc_name.trim()));
+      documentationSource = `agent.documentation.get(${JSON.stringify(args.doc_name.trim())})`;
+    } catch (error) {
+      documentationError = error.message;
+    }
+  } else if (args.include_docs !== false) {
+    let targetBrowserId = typeof args.browser_id === 'string' && args.browser_id.trim()
+      ? args.browser_id.trim()
+      : null;
+    if (!targetBrowserId && browsers.length === 1) {
+      targetBrowserId = browsers[0].id;
+    }
+    if (targetBrowserId) {
+      try {
+        const browserHandle = await agent.browsers.get(targetBrowserId);
+        documentation = clipDoc(await browserHandle.documentation());
+        documentationSource = `browser(${targetBrowserId}).documentation()`;
+      } catch (error) {
+        documentationError = error.message;
+      }
+    } else if (browsers.length === 0) {
+      try {
+        documentation = clipDoc(await agent.documentation.get('api-use-behavior'));
+        documentationSource = 'agent.documentation.get("api-use-behavior")';
+      } catch (error) {
+        documentationError = error.message;
+      }
+    }
+  }
+
+  const availableBackends = adapter.env.BROWSER_USE_AVAILABLE_BACKENDS;
+  return {
+    initialized: true,
+    runtime_version: runtime.version,
+    runtime_source: runtime.source,
+    codex_app_version: codexAppVersion,
+    available_backends: availableBackends,
+    browsers,
+    live_browser_verified: browsers.length > 0,
+    documentation_source: documentationSource,
+    documentation,
+    ...(documentationError ? { documentation_error: documentationError } : {}),
+    quick_start: [
+      'const browsers = await agent.browsers.list();',
+      'const browser = await agent.browsers.get(browsers[0].id);',
+      'const tab = await browser.tabs.new();',
+      'await tab.goto("https://example.com");',
+      'const dom = await tab.dom_cua.get_visible_dom();',
+      'const snap = await tab.playwright.domSnapshot();',
+      'await nodeRepl.emitImage(await tab.screenshot({}));',
+    ].join('\n'),
+    note: browsers.length > 0
+      ? `已初始化 Browser Runtime 并发现 ${browsers.length} 个可用浏览器 backend。请使用 codex_browser_js 选择指定 browser id 并操作；切勿在未授权时接管用户既有标签页。`
+      : availableBackends === ''
+        ? '已使用空 backend（BROWSER_USE_AVAILABLE_BACKENDS=""）完成直嵌初始化与 Browser Access 校验；当前未连接真实浏览器。'
+        : '已初始化 Browser Runtime，但未发现可用外部浏览器 backend。请确认目标浏览器（如 Edge）已打开、ChatGPT 扩展已启用且 com.openai.codexextension 正常工作。',
+  };
+}
+
+async function handleJs(request) {
+  const args = request.args || {};
+  if (typeof args.code !== 'string' || !args.code.trim()) {
+    throw new BrowserUseError('codex_browser_js 需要提供非空的 code 参数。', {
+      stage: FAILURE_STAGES.BACKEND_COMMAND,
+    });
+  }
+
+  await ensureInitialized(request);
+  if (args.reset_repl === true) {
+    evaluator.reset();
+  }
+
+  adapter.beginExecution();
+  let evalOutcome = null;
+  let evalError = null;
+  let hookSummary = { ran: 0, errors: [] };
+
+  try {
+    evalOutcome = await evaluator.evaluate(args.code);
+  } catch (error) {
+    evalError = error;
+  }
+
+  try {
+    hookSummary = await adapter.runAfterSubmittedCodeHooks();
+  } catch (error) {
+    hookSummary = { ran: 0, errors: [error.message] };
+  }
+
+  const collected = adapter.endExecution();
+
+  if (evalError) {
+    const described = describeBrowserError(evalError);
+    described.details = {
+      outputs: collected.outputs,
+      notifications: collected.notifications,
+      screenshots_count: collected.screenshots.length,
+    };
+    throw described;
+  }
+
+  return {
+    ok: true,
+    has_result: evalOutcome.hasValue,
+    ...(evalOutcome.hasValue ? { result: evalOutcome.value } : {}),
+    ...(evalOutcome.truncated ? { result_truncated: true } : {}),
+    outputs: collected.outputs,
+    ...(collected.outputsTruncated ? { outputs_truncated: true } : {}),
+    notifications: collected.notifications,
+    ...(Object.keys(collected.responseMeta).length > 0 ? { response_meta: collected.responseMeta } : {}),
+    screenshots: collected.screenshots,
+    ...(collected.screenshotsDropped > 0 ? { screenshots_dropped: collected.screenshotsDropped } : {}),
+    ...(hookSummary.errors.length > 0 ? { hook_warnings: hookSummary.errors } : {}),
+  };
+}
+
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  for (const resolve of pendingElicitations.values()) {
+    resolve({ action: 'cancel' });
+  }
+  pendingElicitations.clear();
+
+  const deadline = setTimeout(() => process.exit(1), 4500);
+  try {
+    await initializing?.catch(() => {});
+    evaluator?.close();
+    if (adapter) {
+      await adapter.dispose();
+    }
+  } catch {}
+  finally {
+    clearTimeout(deadline);
+    process.exit(0);
+  }
+}
+
+process.on('message', message => {
+  if (message?.type === 'shutdown') {
+    void shutdown();
+    return;
+  }
+  if (closing) return;
+
+  if (message?.type === 'elicitation-result') {
+    const resolver = pendingElicitations.get(message.elicitationId);
+    if (resolver) {
+      pendingElicitations.delete(message.elicitationId);
+      resolver(message.response ?? { action: 'cancel' });
+    }
+    return;
+  }
+
+  if (message?.type === 'turn-ended') {
+    queue = queue.then(async () => {
+      try {
+        const result = adapter
+          ? await adapter.runTurnEnded({ sessionId: message.sessionId, turnId: message.turnId })
+          : { ran: 0, errors: [] };
+        sendIpc({ type: 'turn-ended-result', id: message.id, result });
+      } catch (error) {
+        sendIpc({ type: 'turn-ended-result', id: message.id, result: { ran: 0, errors: [error.message] } });
+      }
+    });
+    return;
+  }
+
+  if (message?.type !== 'call') return;
+
+  queue = queue.then(async () => {
+    if (closing) return;
+    activeRequest = message;
+    try {
+      let value;
+      if (message.action === 'setup') {
+        value = await handleSetup(message);
+      } else if (message.action === 'js') {
+        value = await handleJs(message);
+      } else {
+        throw new BrowserUseError(`不支持的 worker 操作：${String(message.action)}`, {
+          stage: FAILURE_STAGES.NODE_REPL_ADAPTER,
+        });
+      }
+      sendIpc({ type: 'result', id: message.id, value });
+    } catch (error) {
+      const described = describeBrowserError(error);
+      sendIpc({
+        type: 'error',
+        id: message.id,
+        error: described.message,
+        stage: described.stage,
+        ...(described.code ? { code: described.code } : {}),
+        ...(described.details ? { details: described.details } : {}),
+      });
+    } finally {
+      activeRequest = null;
+    }
+  });
+});
+
+process.on('disconnect', () => {
+  void shutdown();
+});
