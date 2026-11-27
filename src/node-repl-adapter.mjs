@@ -174,6 +174,7 @@ export class NodeReplAdapter {
       NODE_REPL_TRUSTED_SERVICES: JSON.stringify({ browser: '@oai/browser-desktop/service' }),
       BROWSER_USE_AVAILABLE_BACKENDS: filteredBackends,
       BROWSER_USE_DISABLE_AMBIENT_NETWORK: '1',
+      BROWSER_USE_TINYSKY_ENABLED: '1',
       BROWSER_USE_CODEX_APP_BUILD_FLAVOR: 'prod',
       BROWSER_USE_CODEX_APP_VERSION: String(codexAppVersion),
       CUA_REPL_ENABLED_SURFACES: 'browser',
@@ -233,9 +234,20 @@ export class NodeReplAdapter {
       screenshots: [],
       screenshotsDropped: 0,
       responseMeta: {},
+      autoEmittedValues: new Set(),
     };
     this.activeCollector = collector;
     return collector;
+  }
+
+  markAutoEmitted(value) {
+    if (this.activeCollector && value !== undefined) {
+      this.activeCollector.autoEmittedValues.add(value);
+    }
+  }
+
+  wasAutoEmitted(value) {
+    return Boolean(this.activeCollector?.autoEmittedValues.has(value));
   }
 
   endExecution() {

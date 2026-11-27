@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto';
+import { createBrowserCua, decorateTab, listBrowserOpenTabs } from './browser-cua.mjs';
 import { BrowserConfigStore } from './config-store.mjs';
 import { BrowserUseError, FAILURE_STAGES, describeBrowserError } from './errors.mjs';
 import { NodeReplAdapter, truncateText } from './node-repl-adapter.mjs';
 import { ReplEvaluator, formatConsoleArgs } from './repl-eval.mjs';
 import { DEFAULT_CODEX_APP_VERSION, discoverBrowserRuntime, loadBrowserModules } from './runtime.mjs';
 
-const MAX_DOC_CHARS = 30_000;
+const MAX_DOC_CHARS = 120_000;
 
 let runtime = null;
 let codexAppVersion = null;
 let adapter = null;
 let agent = null;
+let cua = null;
 let evaluator = null;
 let initializing = null;
 let activeRequest = null;
@@ -30,12 +32,18 @@ function forwardMainConsole(prefix, args) {
   }
 }
 
+const WASI_EXPERIMENTAL_WARNING_RE = /ExperimentalWarning:\s*WASI is an experimental feature/i;
+
 console.log = (...args) => forwardMainConsole('', args);
 console.info = (...args) => forwardMainConsole('', args);
 console.warn = (...args) => forwardMainConsole('[warn]', args);
 console.error = (...args) => {
   if (adapter?.activeCollector) {
-    forwardMainConsole('[error]', args);
+    const formatted = formatConsoleArgs(args);
+    if (WASI_EXPERIMENTAL_WARNING_RE.test(formatted)) {
+      return;
+    }
+    adapter.recordOutput(`[error] ${formatted}`);
   } else {
     originalConsoleError(...args);
   }
@@ -96,12 +104,27 @@ async function ensureInitialized({ config = {}, accessEnv, sessionId, turnId, ca
 
       await adapter.install();
       adapter.setTurnMeta({ sessionId, turnId, callId });
-      agent = await browserClient.setupBrowserRuntime({ environment: 'codex-app' });
+
+      const cuaDisplayDeps = {
+        write: value => adapter.recordOutput(typeof value === 'string' ? value : JSON.stringify(value, null, 2)),
+        emitImage: async image => {
+          adapter.recordImage(image);
+        },
+        onAutoEmit: value => adapter.markAutoEmitted(value),
+      };
+
+      agent = await browserClient.setupBrowserRuntime({
+        environment: 'codex-app',
+        decorateTab: tab => decorateTab(tab, cuaDisplayDeps),
+      });
+      cua = createBrowserCua({ agent, ...cuaDisplayDeps });
       evaluator = new ReplEvaluator({
         agent,
+        cua,
         sandboxNodeRepl: adapter.createSandboxNodeRepl(),
         onLog: text => adapter.recordOutput(text),
         onImplicitImage: buf => adapter.recordImage(buf),
+        shouldSuppressResult: value => adapter.wasAutoEmitted(value),
       });
     })().catch(async error => {
       initializing = null;
@@ -109,6 +132,7 @@ async function ensureInitialized({ config = {}, accessEnv, sessionId, turnId, ca
         evaluator?.close();
       } catch {}
       evaluator = null;
+      cua = null;
       agent = null;
       if (adapter) {
         try {
@@ -129,7 +153,19 @@ const clipDoc = text => (typeof text === 'string' ? truncateText(text, MAX_DOC_C
 async function handleSetup(request) {
   await ensureInitialized(request);
   const args = request.args || {};
-  const browsers = await agent.browsers.list();
+  const rawBrowsers = await agent.browsers.list();
+  const handleCache = new Map();
+
+  const browsers = await Promise.all(rawBrowsers.map(async info => {
+    try {
+      const handle = await agent.browsers.get(info.id);
+      handleCache.set(String(info.id), handle);
+      const openTabs = await listBrowserOpenTabs(handle);
+      return { ...info, open_tabs: openTabs };
+    } catch {
+      return { ...info, open_tabs: [] };
+    }
+  }));
 
   let documentation = null;
   let documentationSource = null;
@@ -151,7 +187,7 @@ async function handleSetup(request) {
     }
     if (targetBrowserId) {
       try {
-        const browserHandle = await agent.browsers.get(targetBrowserId);
+        const browserHandle = handleCache.get(String(targetBrowserId)) ?? await agent.browsers.get(targetBrowserId);
         documentation = clipDoc(await browserHandle.documentation());
         documentationSource = `browser(${targetBrowserId}).documentation()`;
       } catch (error) {
@@ -174,22 +210,27 @@ async function handleSetup(request) {
     runtime_source: runtime.source,
     codex_app_version: codexAppVersion,
     available_backends: availableBackends,
+    ax_enabled: true,
     browsers,
     live_browser_verified: browsers.length > 0,
     documentation_source: documentationSource,
     documentation,
     ...(documentationError ? { documentation_error: documentationError } : {}),
     quick_start: [
-      'const browsers = await agent.browsers.list();',
-      'const browser = await agent.browsers.get(browsers[0].id);',
-      'const tab = await browser.tabs.new();',
-      'await tab.goto("https://example.com");',
-      'const dom = await tab.dom_cua.get_visible_dom();',
-      'const snap = await tab.playwright.domSnapshot();',
-      'await nodeRepl.emitImage(await tab.screenshot({}));',
+      '// 1. 接管用户已打开标签页（自动命名会话、claimTab 并输出带数字编号的完整初始 AX 树）：',
+      'const tab = await cua.getTab(tabId, { browser: "1", sessionName: "🔎 任务名" });',
+      '//    或新建标签页并导航（自动准备 AX 树并输出初始 AX 树）：',
+      'const tab = await cua.createBrowserTab("1", "https://example.com", { sessionName: "🔎 任务名" });',
+      '// 2. 优先用 AX 元素编号操作（自动等待页面稳定 + 增量 diff，通常无需截图）：',
+      'await tab.click(10);',
+      'await tab.paste(311, "文本内容"); // 或 tab.typeText(311, "...") / tab.pressKey(null, "Return") / tab.setValue(311, "...")',
+      'await tab.getAXState(); // 自动输出增量 AX diff；需全量树传 { disableDiffing: true }；不发射传 { emit: false }',
+      '// 3. 仅在需要视觉核对或 AX 不可用时再截图或使用 tab.playwright：',
+      'await tab.getScreenshot(); // 自动保存为 DSH 原生图片附件',
+      '// 4. 任务完成需保留页面时调用 tab.markDeliverable()；需用户人工介入时调用 tab.markHandoff()；原始 agent / tab.ax 同样可用。',
     ].join('\n'),
     note: browsers.length > 0
-      ? `已初始化 Browser Runtime 并发现 ${browsers.length} 个可用浏览器 backend。请使用 codex_browser_js 选择指定 browser id 并操作；切勿在未授权时接管用户既有标签页。`
+      ? `已初始化 Browser Runtime（已启用 Tab.ax 无障碍树模式）并发现 ${browsers.length} 个可用浏览器 backend（已附带各浏览器 open_tabs 摘要）。请在 codex_browser_js 中优先使用 cua.getTab / cua.createBrowserTab 与 AX 编号操作；切勿在未授权时接管用户既有标签页。`
       : availableBackends === ''
         ? '已使用空 backend（BROWSER_USE_AVAILABLE_BACKENDS=""）完成直嵌初始化与 Browser Access 校验；当前未连接真实浏览器。'
         : '已初始化 Browser Runtime，但未发现可用外部浏览器 backend。请确认目标浏览器（如 Edge）已打开、ChatGPT 扩展已启用且 com.openai.codexextension 正常工作。',

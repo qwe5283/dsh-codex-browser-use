@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BrowserConfigStore, sanitizeCodexId } from '../src/config-store.mjs';
 import { sanitizeResponseMeta } from '../src/node-repl-adapter.mjs';
-import { ReplEvaluator } from '../src/repl-eval.mjs';
+import { ReplEvaluator, rewriteTopLevelDeclarations } from '../src/repl-eval.mjs';
 import { detectImageMediaType, normalizeImageInput } from '../src/images.mjs';
 
 const MINIMAL_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]);
@@ -95,6 +95,79 @@ test('ReplEvaluator supports persistent bindings, top-level await, trailing comm
   // Reset clears previous variable bindings.
   evaluator.reset();
   await assert.rejects(() => evaluator.evaluate('value'), /value is not defined/);
+});
+
+test('rewriteTopLevelDeclarations rewrites top-level const/let/class while preserving inner scopes, strings, templates, comments, and regexes', () => {
+  assert.equal(rewriteTopLevelDeclarations('const a = 1;\nlet b = 2;'), 'var a = 1;\nvar b = 2;');
+  assert.equal(
+    rewriteTopLevelDeclarations('const { url, title } = obj\nlet [x, y] = arr'),
+    'var { url, title } = obj\nvar [x, y] = arr',
+  );
+  assert.equal(
+    rewriteTopLevelDeclarations('class Helper extends Base {\n  run() { const inner = 1; return inner; }\n}'),
+    'var Helper = class Helper extends Base {\n  run() { const inner = 1; return inner; }\n}',
+  );
+
+  // Nested scopes, loops, strings, nested templates, comments, regexes, property access, and sloppy `let = 1` stay intact.
+  const preserved = [
+    'for (const item of list) { const k = item; }',
+    'for (let i = 0; i < 3; i++) { let j = i; }',
+    'function fn() { const local = 1; let other = 2; return local + other; }',
+    'const msg = `const x = ${(() => { const y = 1; return `let z = ${y}`; })()}`;',
+    'const re = /const x = 1[/]let y/gi; // const comment\n/* let block */',
+    'const ratio = 10 / 2 / 5;',
+    'const prop = obj.const + obj?.let;',
+    'let = 5;',
+  ].join('\n');
+  const rewritten = rewriteTopLevelDeclarations(preserved);
+  assert.ok(rewritten.includes('for (const item of list) { const k = item; }'));
+  assert.ok(rewritten.includes('for (let i = 0; i < 3; i++) { let j = i; }'));
+  assert.ok(rewritten.includes('function fn() { const local = 1; let other = 2; return local + other; }'));
+  assert.ok(rewritten.includes('var msg = `const x = ${(() => { const y = 1; return `let z = ${y}`; })()}`;'));
+  assert.ok(rewritten.includes('var re = /const x = 1[/]let y/gi; // const comment\n/* let block */'));
+  assert.ok(rewritten.includes('var ratio = 10 / 2 / 5;'));
+  assert.ok(rewritten.includes('var prop = obj.const + obj?.let;'));
+  assert.ok(rewritten.includes('\nlet = 5;'));
+});
+
+test('ReplEvaluator supports redeclaring top-level const/let/class across calls, exposes cua, and suppresses auto-emitted duplicates', async t => {
+  const autoEmitted = new Set();
+  const evaluator = new ReplEvaluator({
+    agent: { async fetchUrl(n) { return `https://example.com/${n}`; } },
+    cua: Object.freeze({
+      async getState() {
+        const state = { browsers: [{ id: '1' }] };
+        autoEmitted.add(state);
+        return state;
+      },
+    }),
+    sandboxNodeRepl: Object.freeze({ write: () => {}, emitImage: async () => {}, emitContentItem: () => {} }),
+    shouldSuppressResult: value => autoEmitted.has(value),
+  });
+  t.after(() => evaluator.close());
+
+  // Exact scenario from prior DSH session: redeclaring `const url` across consecutive calls with await.
+  const c1 = await evaluator.evaluate('const url = await agent.fetchUrl(1);\nurl');
+  assert.equal(c1.value, 'https://example.com/1');
+  const c2 = await evaluator.evaluate('const url = await agent.fetchUrl(2);\nurl');
+  assert.equal(c2.value, 'https://example.com/2');
+
+  // Redeclaring destructured let & class across calls.
+  await evaluator.evaluate('let { a, b } = await Promise.resolve({ a: 1, b: 2 });');
+  const c3 = await evaluator.evaluate('let { a, b } = { a: 10, b: 20 }; a + b');
+  assert.equal(c3.value, 30);
+
+  await evaluator.evaluate('class Box { value() { return 1; } }');
+  const c4 = await evaluator.evaluate('class Box { value() { return 2; } }\nnew Box().value()');
+  assert.equal(c4.value, 2);
+
+  // Auto-emitted return value is suppressed (no duplicate result), while cua remains accessible after reset().
+  const suppressed = await evaluator.evaluate('await cua.getState()');
+  assert.equal(suppressed.hasValue, false);
+
+  evaluator.reset();
+  const afterReset = await evaluator.evaluate('typeof cua.getState');
+  assert.equal(afterReset.value, 'function');
 });
 
 test('sanitizeResponseMeta omits inline base64 data URLs while keeping useful metadata', () => {

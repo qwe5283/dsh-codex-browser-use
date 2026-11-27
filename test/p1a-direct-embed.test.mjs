@@ -52,6 +52,7 @@ test(
     });
     assert.equal(setupA.initialized, true);
     assert.equal(setupA.available_backends, '');
+    assert.equal(setupA.ax_enabled, true);
     assert.deepEqual(setupA.browsers, []);
     assert.equal(setupA.live_browser_verified, false);
     assert.equal(typeof setupA.documentation, 'string');
@@ -62,7 +63,7 @@ test(
     assert.equal(statusA.brokerActive, true);
     assert.ok(statusA.brokerStats.approvedCount >= 1);
 
-    // 2. Persistent REPL bindings, top-level await against real agent, and screenshot emission.
+    // 2. Persistent REPL bindings, top-level await against real agent/cua, redeclarable top-level const, and screenshot emission.
     const js1 = await manager.call('p1a-sess-a', 'js', {
       code: `
         const listed = await agent.browsers.list();
@@ -78,6 +79,17 @@ test(
     assert.equal(js1.screenshots.length, 1);
     assert.equal(js1.screenshots[0].mediaType, 'image/jpeg');
     assert.ok(js1.outputs.some(line => line.includes('"listedCount": 0')));
+
+    // Redeclaring `const listed` across calls succeeds and `cua.getState()` emits without duplicate result.
+    const js1b = await manager.call('p1a-sess-a', 'js', {
+      code: `
+        const listed = await cua.getState();
+        listed
+      `,
+    }, { turnId: 'turn-1', grantAccess: true });
+    assert.equal(js1b.ok, true);
+    assert.equal(js1b.has_result, false);
+    assert.ok(js1b.outputs.some(line => line.includes('"browsers": []')));
 
     // 3. Session isolation: second DSH session gets its own worker, broker, and JS context.
     const setupB = await manager.call('p1a-sess-b', 'setup', { include_docs: false }, {

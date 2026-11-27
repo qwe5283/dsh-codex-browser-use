@@ -134,7 +134,12 @@ class SessionWorker {
     return child;
   }
 
-  call(action, args = {}, { turnId, callId, signal, onElicitation, grantAccess = true } = {}) {
+  call(action, args = {}, { turnId, callId, signal, onElicitation, grantAccess = true, timeoutMs } = {}) {
+    const effectiveTimeoutMs = timeoutMs === undefined ? this.timeoutMs : timeoutMs;
+    if (!Number.isFinite(effectiveTimeoutMs) || effectiveTimeoutMs < 1000 || effectiveTimeoutMs > 300_000) {
+      return Promise.reject(new RangeError('timeoutMs 应在 1000–300000 毫秒之间。'));
+    }
+
     const run = async () => {
       await this.stopping;
       if (this.closed) {
@@ -151,7 +156,7 @@ class SessionWorker {
         broker.grantTurn({
           sessionId: this.safeSessionId,
           turnId: safeTurnId,
-          ttlMs: Math.max(this.timeoutMs * 4, 30 * 60 * 1000),
+          ttlMs: Math.max(effectiveTimeoutMs * 4, 30 * 60 * 1000),
         });
       }
 
@@ -182,10 +187,10 @@ class SessionWorker {
           clearTimeout(timer);
           timer = setTimeout(() => {
             broker.revokeTurn(this.safeSessionId, safeTurnId);
-            void this.stop(new BrowserUseError(`Browser Use 调用超过 ${this.timeoutMs}ms 超时，工作进程已停止；请重新初始化并检查页面状态。`, {
+            void this.stop(new BrowserUseError(`Browser Use 调用超过 ${effectiveTimeoutMs}ms 超时，工作进程已停止；请重新初始化并检查页面状态。`, {
               stage: FAILURE_STAGES.ABORTED_OR_TIMEOUT,
             }));
-          }, this.timeoutMs);
+          }, effectiveTimeoutMs);
         };
 
         this.pending.set(id, {

@@ -20,8 +20,8 @@ DeepSeek Harness（DSH）阶段一插件：在 Windows 上复用本机已安装�
 | 名称 | 说明 |
 |---|---|
 | `codex_browser_status` | 只读检查本机 `@oai/browser-desktop`、Edge/Chrome 扩展、`com.openai.codexextension` 原生宿主与当前会话 worker 状态（不连接真实浏览器或读取标签页）。 |
-| `codex_browser_setup` | 申请 DSH 浏览器访问授权，初始化会话隔离的 Browser Runtime，返回可用外部浏览器 backend 列表（`agent.browsers.list()`）与快速上手示例，可按需通过 `doc_name` 或 `include_docs: true` 获取官方文档。 |
-| `codex_browser_js` | 在持久顶层 `await` JS REPL 中调用官方 Browser Use API（`agent`、`nodeRepl.write`、`nodeRepl.emitImage`），自动将截图保存为 DSH 原生图片附件返回；敏感操作通过 `confirm: true` 强制弹出人工确认。 |
+| `codex_browser_setup` | 申请 DSH 浏览器访问授权，初始化会话隔离的 Browser Runtime（启用 `Tab.ax` 无障碍树模式），返回可用外部浏览器 backend 及其 `open_tabs` 摘要与快速上手示例，可按需通过 `doc_name` 或 `include_docs: true` 获取完整官方文档。 |
+| `codex_browser_js` | 在支持顶层 `await` 与可重声明顶层 `const`/`let` 的持久 JS REPL 中调用高层 `cua`（`cua.getState` / `cua.getTab` / `cua.createBrowserTab`）、AX 交互方法（`tab.getAXState` / `tab.click` / `tab.paste` / `tab.ax.*`）及底层 `agent` API，支持单次 `timeout_ms` 覆盖、原始未转义文本输出与 DSH 原生图片附件；敏感操作通过 `confirm: true` 强制弹出人工确认。 |
 | `codex_browser_stop` | 触发 `turn/end` 清理钩子，停止当前会话的 worker，撤销令牌并关闭命名管道。 |
 | `/codex-browser-use` | 斜杠命令，支持 `status`、`stop` 或直接提交浏览器任务。 |
 

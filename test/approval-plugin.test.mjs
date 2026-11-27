@@ -363,6 +363,36 @@ test('plugin entry registers tools, validates args, enforces denial before worke
   const rendered = renderResult({}, jsOut);
   assert.equal(rendered.some(block => block.type === 'image' && block.attachment.id === 'att-0'), true);
 
+  // renderResult strips UI-only response_meta, omits empty notifications/has_result=false, and emits raw unescaped outputs & documentation.
+  const cleanRendered = renderResult({}, {
+    ok: true,
+    has_result: false,
+    outputs: ['0 AXWebArea Title\n\t1 button 新建对话'],
+    notifications: [],
+    documentation: '# Accessibility\nUse `tab.ax`',
+    response_meta: { 'codex/toolSurface': { screenshot: { url: '[omitted]' } } },
+    screenshots: [],
+  });
+  const headerJson = JSON.parse(cleanRendered[0].text);
+  assert.equal('response_meta' in headerJson, false);
+  assert.equal('notifications' in headerJson, false);
+  assert.equal('has_result' in headerJson, false);
+  assert.equal('outputs' in headerJson, false);
+  assert.equal('documentation' in headerJson, false);
+  assert.equal(cleanRendered[1].text, '0 AXWebArea Title\n\t1 button 新建对话');
+  assert.equal(cleanRendered[2].text, '# Accessibility\nUse `tab.ax`');
+
+  // timeout_ms validation on codex_browser_js
+  await assert.rejects(
+    () => tools.get('codex_browser_js').execute({ code: '1', timeout_ms: 500 }, makeExec('sess-ui')),
+    /must be >= 1000/,
+  );
+  await assert.rejects(
+    () => tools.get('codex_browser_js').execute({ code: '1', timeout_ms: 12.5 }, makeExec('sess-ui')),
+    /must be an integer/,
+  );
+  await tools.get('codex_browser_js').execute({ code: '1', timeout_ms: 15000 }, makeExec('sess-ui'));
+
   events.get('session/event')({ id: 'sess-ui' }, { type: 'turn/end', data: { turn: 3 } });
   assert.deepEqual(endedTurns, [['sess-ui', 'turn-3']]);
 
