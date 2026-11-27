@@ -3,7 +3,7 @@ import { createBrowserCua, decorateTab, listBrowserOpenTabs } from './browser-cu
 import { BrowserConfigStore } from './config-store.mjs';
 import { BrowserUseError, FAILURE_STAGES, describeBrowserError } from './errors.mjs';
 import { NodeReplAdapter, truncateText } from './node-repl-adapter.mjs';
-import { ReplEvaluator, formatConsoleArgs } from './repl-eval.mjs';
+import { ReplEvaluator, formatConsoleArgs, unwrapDisplayBridgeArg } from './repl-eval.mjs';
 import { DEFAULT_CODEX_APP_VERSION, discoverBrowserRuntime, loadBrowserModules } from './runtime.mjs';
 
 const MAX_DOC_CHARS = 120_000;
@@ -26,10 +26,16 @@ const pendingElicitations = new Map();
 const originalConsoleError = console.error.bind(console);
 
 function forwardMainConsole(prefix, args) {
-  if (adapter?.activeCollector) {
-    const formatted = formatConsoleArgs(args);
-    adapter.recordOutput(prefix ? `${prefix} ${formatted}` : formatted);
+  if (!adapter?.activeCollector) return;
+  if (!prefix && args.length === 1) {
+    const unwrapped = unwrapDisplayBridgeArg(args[0]);
+    if (unwrapped !== null) {
+      adapter.recordOutput(unwrapped);
+      return;
+    }
   }
+  const formatted = formatConsoleArgs(args);
+  adapter.recordOutput(prefix ? `${prefix} ${formatted}` : formatted);
 }
 
 const WASI_EXPERIMENTAL_WARNING_RE = /ExperimentalWarning:\s*WASI is an experimental feature/i;
@@ -217,17 +223,25 @@ async function handleSetup(request) {
     documentation,
     ...(documentationError ? { documentation_error: documentationError } : {}),
     quick_start: [
-      '// 1. 接管用户已打开标签页（自动命名会话、claimTab 并输出带数字编号的完整初始 AX 树）：',
+      '// === 速查（优先使用 cua + AX 树，单次调用尽量合并操作与状态读取）===',
+      '// 1. 接管用户已打开标签页（自动命名会话、claimTab 并输出带数字编号的初始 AX 树）：',
       'const tab = await cua.getTab(tabId, { browser: "1", sessionName: "🔎 任务名" });',
       '//    或新建标签页并导航（自动准备 AX 树并输出初始 AX 树）：',
       'const tab = await cua.createBrowserTab("1", "https://example.com", { sessionName: "🔎 任务名" });',
-      '// 2. 优先用 AX 元素编号操作（自动等待页面稳定 + 增量 diff，通常无需截图）：',
+      '// 2. 合并动作 + 状态读取（内置稳定等待与增量 diff，无需 setTimeout，勿拆成两次工具调用）：',
       'await tab.click(10);',
-      'await tab.paste(311, "文本内容"); // 或 tab.typeText(311, "...") / tab.pressKey(null, "Return") / tab.setValue(311, "...")',
       'await tab.getAXState(); // 自动输出增量 AX diff；需全量树传 { disableDiffing: true }；不发射传 { emit: false }',
-      '// 3. 仅在需要视觉核对或 AX 不可用时再截图或使用 tab.playwright：',
-      'await tab.getScreenshot(); // 自动保存为 DSH 原生图片附件',
-      '// 4. 任务完成需保留页面时调用 tab.markDeliverable()；需用户人工介入时调用 tab.markHandoff()；原始 agent / tab.ax 同样可用。',
+      '// 3. 输入与提交（AX 树末尾 `The focused UI element is <id> container` 可直接粘贴/输入）：',
+      'await tab.paste(185, "要输入的内容"); // 也可传 null 使用当前焦点；或 tab.typeText(idx, text) / tab.setValue(idx, val) / tab.pressKey(null, "Return")',
+      'await tab.click(196);',
+      'await tab.getAXState();',
+      '// 4. 任务完成需保留页面时标记交付物（需用户接手登录/验证时用 tab.markHandoff()）：',
+      'await tab.markDeliverable();',
+      '// === 常见易错点 ===',
+      '// - tab.getAXState() / tab.click() / tab.paste() 是 tab.ax 的直接封装，与 tab.ax.write() 等价；tab.ax.get("state"|"screenshot"|"both") 参数是模式名，不接受元素编号。',
+      '// - tab.playwright 是对象属性而非函数（如 tab.playwright.locator(...)、tab.playwright.evaluate(...)、tab.playwright.domSnapshot()），不要调用 tab.playwright()。',
+      '// - 仅在需要视觉核对或 AX 不可用时再调用 await tab.getScreenshot()（自动保存为 DSH 图片附件）或 tab.playwright。',
+      '// - REPL 支持跨调用重声明顶层 const/let；常规 AX 任务直接操作即可，无需再调 codex_browser_setup 查文档。',
     ].join('\n'),
     note: browsers.length > 0
       ? `已初始化 Browser Runtime（已启用 Tab.ax 无障碍树模式）并发现 ${browsers.length} 个可用浏览器 backend（已附带各浏览器 open_tabs 摘要）。请在 codex_browser_js 中优先使用 cua.getTab / cua.createBrowserTab 与 AX 编号操作；切勿在未授权时接管用户既有标签页。`

@@ -363,11 +363,12 @@ test('plugin entry registers tools, validates args, enforces denial before worke
   const rendered = renderResult({}, jsOut);
   assert.equal(rendered.some(block => block.type === 'image' && block.attachment.id === 'att-0'), true);
 
-  // renderResult strips UI-only response_meta, omits empty notifications/has_result=false, and emits raw unescaped outputs & documentation.
+  // renderResult strips UI-only response_meta, omits empty notifications/has_result=false, and emits raw unescaped outputs, quick_start & documentation.
   const cleanRendered = renderResult({}, {
     ok: true,
     has_result: false,
     outputs: ['0 AXWebArea Title\n\t1 button 新建对话'],
+    quick_start: '// line 1\nawait tab.getAXState();',
     notifications: [],
     documentation: '# Accessibility\nUse `tab.ax`',
     response_meta: { 'codex/toolSurface': { screenshot: { url: '[omitted]' } } },
@@ -378,9 +379,11 @@ test('plugin entry registers tools, validates args, enforces denial before worke
   assert.equal('notifications' in headerJson, false);
   assert.equal('has_result' in headerJson, false);
   assert.equal('outputs' in headerJson, false);
+  assert.equal('quick_start' in headerJson, false);
   assert.equal('documentation' in headerJson, false);
   assert.equal(cleanRendered[1].text, '0 AXWebArea Title\n\t1 button 新建对话');
-  assert.equal(cleanRendered[2].text, '# Accessibility\nUse `tab.ax`');
+  assert.equal(cleanRendered[2].text, '// line 1\nawait tab.getAXState();');
+  assert.equal(cleanRendered[3].text, '# Accessibility\nUse `tab.ax`');
 
   // timeout_ms validation on codex_browser_js
   await assert.rejects(

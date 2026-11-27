@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BrowserConfigStore, sanitizeCodexId } from '../src/config-store.mjs';
 import { sanitizeResponseMeta } from '../src/node-repl-adapter.mjs';
-import { ReplEvaluator, rewriteTopLevelDeclarations } from '../src/repl-eval.mjs';
+import { ReplEvaluator, rewriteTopLevelDeclarations, unwrapDisplayBridgeArg } from '../src/repl-eval.mjs';
 import { detectImageMediaType, normalizeImageInput } from '../src/images.mjs';
 
 const MINIMAL_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0xff, 0xd9]);
@@ -168,6 +168,24 @@ test('ReplEvaluator supports redeclaring top-level const/let/class across calls,
   evaluator.reset();
   const afterReset = await evaluator.evaluate('typeof cua.getState');
   assert.equal(afterReset.value, 'function');
+});
+
+test('unwrapDisplayBridgeArg unwraps browser-client displayBridge envelopes and ignores unrelated objects', () => {
+  assert.equal(
+    unwrapDisplayBridgeArg({ type: 'value', value: '0 AXWebArea Title\n\t1 button OK' }),
+    '0 AXWebArea Title\n\t1 button OK',
+  );
+  assert.equal(unwrapDisplayBridgeArg({ type: 'value', value: 42 }), '42');
+  assert.equal(unwrapDisplayBridgeArg({ type: 'object', value: '{"a":1}' }), '{"a":1}');
+  assert.equal(unwrapDisplayBridgeArg({ type: 'error', value: 'boom' }), '[error] boom');
+  assert.equal(unwrapDisplayBridgeArg({ type: 'function', value: undefined }), '[Function]');
+
+  // Non-matching shapes must return null so ordinary console.log objects stay intact.
+  assert.equal(unwrapDisplayBridgeArg('raw string'), null);
+  assert.equal(unwrapDisplayBridgeArg(null), null);
+  assert.equal(unwrapDisplayBridgeArg({ type: 'value', value: 'x', extra: true }), null);
+  assert.equal(unwrapDisplayBridgeArg({ type: 'custom', value: 'x' }), null);
+  assert.equal(unwrapDisplayBridgeArg({ type: 'object', value: { nested: 1 } }), null);
 });
 
 test('sanitizeResponseMeta omits inline base64 data URLs while keeping useful metadata', () => {

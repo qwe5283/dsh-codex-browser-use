@@ -381,6 +381,30 @@ export function formatConsoleArgs(args) {
   )).join(' ');
 }
 
+/**
+ * Unwrap `@oai/browser-desktop`'s `displayBridge.displayValue` envelope
+ * (`{ type: 'value' | 'object' | 'error' | 'function', value }`) into plain text
+ * so `tab.ax.write()` emits raw AX trees rather than an `util.inspect()` object dump.
+ */
+export function unwrapDisplayBridgeArg(arg) {
+  if (!arg || typeof arg !== 'object' || Array.isArray(arg)) return null;
+  const keys = Object.keys(arg);
+  if (keys.length !== 2 || !keys.includes('type') || !keys.includes('value')) return null;
+  if (arg.type === 'value') {
+    return typeof arg.value === 'string' ? arg.value : String(arg.value);
+  }
+  if (arg.type === 'object' && typeof arg.value === 'string') {
+    return arg.value;
+  }
+  if (arg.type === 'error' && typeof arg.value === 'string') {
+    return `[error] ${arg.value}`;
+  }
+  if (arg.type === 'function' && arg.value === undefined) {
+    return '[Function]';
+  }
+  return null;
+}
+
 export function serializeEvalValue(value, { onImplicitImage, maxChars = DEFAULT_MAX_RESULT_CHARS } = {}) {
   if (value === undefined) return { hasValue: false, value: null };
   if (value === null || typeof value === 'boolean' || typeof value === 'number') {
